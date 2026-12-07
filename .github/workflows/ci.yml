@@ -151,6 +151,12 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+
       - name: Install gomobile
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
@@ -159,8 +165,25 @@ jobs:
       - name: Install Mage
         run: go install github.com/magefile/mage@latest
 
-      - name: Build Mobile
+      - name: Build Mobile (16 KB page-size)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
         run: mage mobile
+
+      - name: Verify 16 KB ELF alignment
+        run: |
+          mkdir -p /tmp/aar-check
+          unzip -q build/olcrtc.aar "jni/arm64-v8a/*.so" -d /tmp/aar-check
+          OBJDUMP="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          for so in /tmp/aar-check/jni/arm64-v8a/*.so; do
+            echo "Checking $so"
+            "$OBJDUMP" -p "$so" | grep LOAD
+            if "$OBJDUMP" -p "$so" | grep LOAD | grep -vq "align 2\*\*14"; then
+              echo "ERROR: $so is not 16 KB aligned"
+              exit 1
+            fi
+          done
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4

@@ -87,7 +87,11 @@ func (b *reorderBuffer) push(pkt *rtp.Packet, deliver func(*rtp.Packet)) {
 	}
 	b.pkts[pkt.SequenceNumber] = b.clone(pkt)
 
+	prevSeq := b.nextSeq
 	b.drain(deliver)
+	if b.nextSeq != prevSeq {
+		b.gapSince = time.Time{}
+	}
 	b.advanceStalled(deliver)
 }
 

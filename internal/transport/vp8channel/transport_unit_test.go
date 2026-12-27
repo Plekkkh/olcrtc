@@ -755,6 +755,23 @@ func TestReorderBufferSkipsGapAfterMaxWait(t *testing.T) {
 	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 7}}); out != nil {
 		t.Fatalf("packet behind new gap drained early = %v, want nil", out)
 	}
+
+	// Filling an earlier gap while a second gap is already buffered must reset
+	// the wait timer for the remaining gap.
+	now = now.Add(reorderMaxWait - 10*time.Millisecond)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 9}}); out != nil {
+		t.Fatalf("packet behind second gap drained early = %v, want nil", out)
+	}
+	// Late seq 6 fills the first gap and drains 6..7, leaving 9 behind missing seq 8.
+	now = now.Add(5 * time.Millisecond)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 6}}); !reflect.DeepEqual(out, []uint16{6, 7}) {
+		t.Fatalf("fill first gap drain = %v, want [6 7]", out)
+	}
+	// 10ms later (well below maxWait since seq 8 became head gap), seq 10 must not skip seq 8.
+	now = now.Add(10 * time.Millisecond)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 10}}); out != nil {
+		t.Fatalf("second gap skipped prematurely = %v, want nil", out)
+	}
 }
 
 func TestReorderBufferReusesPacketStorage(t *testing.T) {

@@ -727,6 +727,53 @@ func TestReorderBufferRestoresOrderAndSurvivesLoss(t *testing.T) {
 	}
 }
 
+func TestReorderBufferSkipsGapAfterMaxWait(t *testing.T) {
+	now := time.Unix(1000, 0)
+	b := newReorderBuffer()
+	b.now = func() time.Time { return now }
+
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 1}}); !reflect.DeepEqual(out, []uint16{1}) {
+		t.Fatalf("first packet = %v, want [1]", out)
+	}
+	// Seq 2 is lost; seq 3 and 4 arrive within maxWait and stay buffered.
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 3}}); out != nil {
+		t.Fatalf("packet behind fresh gap drained early = %v, want nil", out)
+	}
+	now = now.Add(reorderMaxWait / 2)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 4}}); out != nil {
+		t.Fatalf("packet before maxWait drained early = %v, want nil", out)
+	}
+
+	// Once maxWait elapses, the next packet skips lost seq 2 and drains 3..5.
+	now = now.Add(reorderMaxWait)
+	out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 5}})
+	if !reflect.DeepEqual(out, []uint16{3, 4, 5}) {
+		t.Fatalf("timed-out gap drain = %v, want [3 4 5]", out)
+	}
+
+	// A subsequent new gap must start a fresh wait window instead of skipping immediately.
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 7}}); out != nil {
+		t.Fatalf("packet behind new gap drained early = %v, want nil", out)
+	}
+
+	// Filling an earlier gap while a second gap is already buffered must reset
+	// the wait timer for the remaining gap.
+	now = now.Add(reorderMaxWait - 10*time.Millisecond)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 9}}); out != nil {
+		t.Fatalf("packet behind second gap drained early = %v, want nil", out)
+	}
+	// Late seq 6 fills the first gap and drains 6..7, leaving 9 behind missing seq 8.
+	now = now.Add(5 * time.Millisecond)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 6}}); !reflect.DeepEqual(out, []uint16{6, 7}) {
+		t.Fatalf("fill first gap drain = %v, want [6 7]", out)
+	}
+	// 10ms later (well below maxWait since seq 8 became head gap), seq 10 must not skip seq 8.
+	now = now.Add(10 * time.Millisecond)
+	if out := pushedSeqs(b, &rtp.Packet{Header: rtp.Header{SequenceNumber: 10}}); out != nil {
+		t.Fatalf("second gap skipped prematurely = %v, want nil", out)
+	}
+}
+
 func TestReorderBufferReusesPacketStorage(t *testing.T) {
 	buffer := newReorderBuffer()
 	firstInput := &rtp.Packet{

@@ -1,4 +1,4 @@
-name: Release (AAR 16KB + Windows CLI)
+name: Release (AAR 16KB + CLI Windows/Linux)
 
 on:
   push:
@@ -79,12 +79,22 @@ jobs:
           mkdir -p build
           go build -trimpath -ldflags "-s -w" -o build/olcrtc-windows-amd64.exe ./cmd/olcrtc
 
+      - name: Build Linux x64 CLI
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p build
+          go build -trimpath -ldflags "-s -w" -o build/olcrtc-linux-amd64 ./cmd/olcrtc
+
       - name: Package Release Assets & SHA256SUMS
         run: |
           mkdir -p dist
           cp build/olcrtc.aar dist/olcrtc-full-runtime.aar
           cp build/olcrtc-windows-amd64.exe dist/olcrtc-windows-amd64.exe
-          (cd dist && sha256sum olcrtc-full-runtime.aar olcrtc-windows-amd64.exe > SHA256SUMS)
+          cp build/olcrtc-linux-amd64 dist/olcrtc-linux-amd64
+          (cd dist && sha256sum olcrtc-full-runtime.aar olcrtc-windows-amd64.exe olcrtc-linux-amd64 > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - name: Publish GitHub Release
@@ -93,9 +103,9 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/olcrtc-full-runtime.aar dist/olcrtc-windows-amd64.exe dist/SHA256SUMS --clobber
+            gh release upload "$TAG" dist/olcrtc-full-runtime.aar dist/olcrtc-windows-amd64.exe dist/olcrtc-linux-amd64 dist/SHA256SUMS --clobber
           else
-            gh release create "$TAG" dist/olcrtc-full-runtime.aar dist/olcrtc-windows-amd64.exe dist/SHA256SUMS \
-              --title "olcrtc $TAG (16 KB AAR + Windows x64)" \
-              --notes "16 KB page-size aligned Android AAR (NDK r28c) and Windows amd64 CLI binary."
+            gh release create "$TAG" dist/olcrtc-full-runtime.aar dist/olcrtc-windows-amd64.exe dist/olcrtc-linux-amd64 dist/SHA256SUMS \
+              --title "olcrtc $TAG (16 KB AAR + Windows/Linux x64)" \
+              --notes "16 KB page-size aligned Android AAR (NDK r28c) and Windows/Linux amd64 CLI binaries."
           fi

@@ -1,6 +1,8 @@
 package vp8channel
 
 import (
+	"time"
+
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
@@ -13,7 +15,13 @@ import (
 // packets; once this many newer packets pile up behind a hole, the missing
 // sequence is treated as genuinely lost and we advance, so a truly dropped
 // packet cannot stall delivery indefinitely.
-const reorderWindow = 256
+const reorderWindow = 64
+
+// reorderMaxWait bounds how long a missing RTP sequence can stall subsequent
+// packets before the gap is treated as lost. Without a time bound, a single
+// drop during low-rate traffic (handshake or keepalives) blocks delivery until
+// reorderWindow packets pile up.
+const reorderMaxWait = 200 * time.Millisecond
 
 // Reordered RTP packets normally carry an MTU-sized payload. Larger buffers
 // are not retained after delivery so one malformed packet cannot pin a large
@@ -43,14 +51,21 @@ func seqLess(a, b uint16) bool {
 // a live SFU). Buffering by sequence number and draining in order means only
 // genuine loss produces a gap.
 type reorderBuffer struct {
-	pkts    map[uint16]*rtp.Packet
-	free    []*rtp.Packet
-	nextSeq uint16
-	started bool
+	pkts     map[uint16]*rtp.Packet
+	free     []*rtp.Packet
+	now      func() time.Time
+	gapSince time.Time
+	maxWait  time.Duration
+	nextSeq  uint16
+	started  bool
 }
 
 func newReorderBuffer() *reorderBuffer {
-	return &reorderBuffer{pkts: make(map[uint16]*rtp.Packet, reorderWindow)}
+	return &reorderBuffer{
+		pkts:    make(map[uint16]*rtp.Packet, reorderWindow),
+		now:     time.Now,
+		maxWait: reorderMaxWait,
+	}
 }
 
 // push adds pkt and synchronously delivers packets now available in strict
@@ -72,12 +87,8 @@ func (b *reorderBuffer) push(pkt *rtp.Packet, deliver func(*rtp.Packet)) {
 	}
 	b.pkts[pkt.SequenceNumber] = b.clone(pkt)
 
-	// Holding a full window behind a hole means the head sequence is
-	// genuinely lost: skip forward to the oldest buffered packet.
-	if len(b.pkts) > reorderWindow {
-		b.skipToOldest()
-	}
 	b.drain(deliver)
+	b.advanceStalled(deliver)
 }
 
 // drain pops contiguous packets starting at nextSeq.
@@ -92,6 +103,37 @@ func (b *reorderBuffer) drain(deliver func(*rtp.Packet)) {
 		deliver(pkt)
 		b.recycle(pkt)
 	}
+}
+
+// advanceStalled skips past a lost sequence when either the reorder window
+// overflows or a gap has waited longer than maxWait.
+func (b *reorderBuffer) advanceStalled(deliver func(*rtp.Packet)) {
+	if len(b.pkts) == 0 {
+		b.gapSince = time.Time{}
+		return
+	}
+
+	now := b.now()
+	if b.gapSince.IsZero() {
+		b.gapSince = now
+	}
+
+	for len(b.pkts) > 0 && b.shouldSkipGap(now) {
+		b.skipToOldest()
+		b.drain(deliver)
+		if len(b.pkts) == 0 {
+			b.gapSince = time.Time{}
+			return
+		}
+		b.gapSince = now
+	}
+}
+
+func (b *reorderBuffer) shouldSkipGap(now time.Time) bool {
+	if len(b.pkts) > reorderWindow {
+		return true
+	}
+	return b.maxWait > 0 && now.Sub(b.gapSince) >= b.maxWait
 }
 
 func (b *reorderBuffer) clone(pkt *rtp.Packet) *rtp.Packet {

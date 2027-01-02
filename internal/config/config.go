@@ -30,6 +30,8 @@ var (
 	ErrCryptoKeyConflict = errors.New("crypto.key and crypto.key_file cannot both be set")
 	// ErrCryptoKeyFileEmpty is returned when crypto.key_file points to an empty file.
 	ErrCryptoKeyFileEmpty = errors.New("crypto key file is empty")
+	// ErrConfigTooLarge is returned when stdin config exceeds the maximum allowed size.
+	ErrConfigTooLarge = errors.New("config exceeds maximum size")
 )
 
 // Settings is the overridable part of the schema. The top-level file and every
@@ -195,8 +197,28 @@ func Load(path string) (File, error) {
 		return File{}, fmt.Errorf("read config %s: %w", path, err)
 	}
 
+	return parseBytes(data, path, filepath.Dir(path))
+}
+
+// LoadReader parses a YAML config from r (such as stdin) with a 1 MiB size cap.
+func LoadReader(r io.Reader, name string) (File, error) {
+	const maxStdinConfigBytes = 1 << 20
+
+	data, err := io.ReadAll(io.LimitReader(r, maxStdinConfigBytes+1))
+	if err != nil {
+		return File{}, fmt.Errorf("read config %s: %w", name, err)
+	}
+
+	if len(data) > maxStdinConfigBytes {
+		return File{}, fmt.Errorf("read config %s: %w", name, ErrConfigTooLarge)
+	}
+
+	return parseBytes(data, name, "")
+}
+
+func parseBytes(data []byte, sourceName, baseDir string) (File, error) {
 	if !utf8.Valid(data) {
-		return File{}, fmt.Errorf("parse config %s: %w", path, ErrConfigInvalidUTF8)
+		return File{}, fmt.Errorf("parse config %s: %w", sourceName, ErrConfigInvalidUTF8)
 	}
 
 	var file File
@@ -205,18 +227,18 @@ func Load(path string) (File, error) {
 	decoder.KnownFields(true)
 
 	if err := decoder.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
-		return File{}, fmt.Errorf("parse config %s: %w", path, err)
+		return File{}, fmt.Errorf("parse config %s: %w", sourceName, err)
 	}
 
-	if err := loadExternalSecrets(path, &file); err != nil {
+	if err := loadExternalSecrets(baseDir, &file); err != nil {
 		return File{}, err
 	}
 
 	return file, nil
 }
 
-func loadExternalSecrets(configPath string, file *File) error {
-	key, err := resolveKey(configPath, file.Crypto)
+func loadExternalSecrets(baseDir string, file *File) error {
+	key, err := resolveKey(baseDir, file.Crypto)
 	if err != nil {
 		return err
 	}
@@ -224,7 +246,7 @@ func loadExternalSecrets(configPath string, file *File) error {
 	file.Crypto.Key = key
 
 	for i := range file.Profiles {
-		key, err := resolveKey(configPath, file.Profiles[i].Crypto)
+		key, err := resolveKey(baseDir, file.Profiles[i].Crypto)
 		if err != nil {
 			return fmt.Errorf("profiles[%d]: %w", i, err)
 		}
@@ -235,7 +257,7 @@ func loadExternalSecrets(configPath string, file *File) error {
 	return nil
 }
 
-func resolveKey(configPath string, crypto Crypto) (string, error) {
+func resolveKey(baseDir string, crypto Crypto) (string, error) {
 	if crypto.KeyFile == "" {
 		return crypto.Key, nil
 	}
@@ -244,13 +266,13 @@ func resolveKey(configPath string, crypto Crypto) (string, error) {
 		return "", ErrCryptoKeyConflict
 	}
 
-	return readKeyFile(configPath, crypto.KeyFile)
+	return readKeyFile(baseDir, crypto.KeyFile)
 }
 
-func readKeyFile(configPath, keyFile string) (string, error) {
+func readKeyFile(baseDir, keyFile string) (string, error) {
 	keyPath := keyFile
-	if !filepath.IsAbs(keyPath) {
-		keyPath = filepath.Join(filepath.Dir(configPath), keyPath)
+	if !filepath.IsAbs(keyPath) && baseDir != "" {
+		keyPath = filepath.Join(baseDir, keyPath)
 	}
 
 	// #nosec G304 -- key_file is an explicit path in the user's config file.

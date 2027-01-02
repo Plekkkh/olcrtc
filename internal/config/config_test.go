@@ -428,7 +428,7 @@ net:
 		t.Fatalf("LoadReader(valid) = %+v", f)
 	}
 
-	if _, err := LoadReader(strings.NewReader("unknown_key: 1\n"), "<stdin>"); err == nil {
+	if _, unknownErr := LoadReader(strings.NewReader("unknown_key: 1\n"), "<stdin>"); unknownErr == nil {
 		t.Fatal("LoadReader(unknown_key) error = nil")
 	}
 

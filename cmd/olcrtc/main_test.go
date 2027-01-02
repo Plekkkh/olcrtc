@@ -187,7 +187,7 @@ func TestRunWithArgsYamlStdin(t *testing.T) {
 	})
 
 	yamlBody := `
-mode: cln
+mode: srv
 auth:
   provider: jitsi
 room:
@@ -204,7 +204,7 @@ data: ` + dir + `
 		stdinReader = strings.NewReader(yamlBody)
 		runSession = func(_ context.Context, cfg session.Config) error {
 			called = true
-			if cfg.Mode != "cln" || cfg.Provider != "jitsi" {
+			if cfg.Mode != "srv" || cfg.Provider != "jitsi" {
 				t.Fatalf("session config = %+v", cfg)
 			}
 			return nil

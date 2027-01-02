@@ -1,8 +1,8 @@
 // Package main provides the olcrtc CLI entrypoint.
 //
-// Usage: olcrtc <config.yaml>
+// Usage: olcrtc <config.yaml | -yaml-stdin | ->
 //
-// All runtime settings come from the YAML file. There are no other CLI flags.
+// All runtime settings come from the YAML config. There are no other CLI flags.
 package main
 
 import (
@@ -31,8 +31,8 @@ import (
 // shutdownGrace bounds how long a cancelled session may take to unwind.
 const shutdownGrace = 5 * time.Second
 
-// ErrConfigPathRequired is returned when no config file is provided.
-var ErrConfigPathRequired = errors.New("usage: olcrtc <config.yaml>")
+// ErrConfigPathRequired is returned when no config file or stdin flag is provided.
+var ErrConfigPathRequired = errors.New("usage: olcrtc <config.yaml | -yaml-stdin | ->")
 
 // ErrProfilesUnsupportedForGen is returned when failover profiles are configured for gen mode.
 var ErrProfilesUnsupportedForGen = errors.New("profiles are only supported for srv and cnc modes")
@@ -42,6 +42,9 @@ var runSession = session.Run
 
 //nolint:gochecknoglobals // Tests replace gen runner with a stub.
 var runGen = execGen
+
+//nolint:gochecknoglobals // Tests replace stdin with an in-memory reader.
+var stdinReader io.Reader = os.Stdin
 
 // loadedConfig bundles the parsed YAML file and the derived session config.
 type loadedConfig struct {
@@ -94,8 +97,24 @@ func runWithArgs(args []string) error {
 	return runWithConfig(cfg)
 }
 
+func isStdinArg(arg string) bool {
+	return arg == "-" || arg == "-yaml-stdin"
+}
+
 func loadConfig(path string) (loadedConfig, error) {
-	file, err := configpkg.Load(path)
+	var (
+		file       configpkg.File
+		err        error
+		configPath string
+	)
+
+	if isStdinArg(path) {
+		file, err = configpkg.LoadReader(stdinReader, "<stdin>")
+	} else {
+		configPath = path
+		file, err = configpkg.Load(path)
+	}
+
 	if err != nil {
 		return loadedConfig{}, fmt.Errorf("load config: %w", err)
 	}
@@ -124,7 +143,7 @@ func loadConfig(path string) (loadedConfig, error) {
 		scfg:     base,
 		profiles: profiles,
 		failover: failover,
-		dataDir:  resolveDataDir(path, file.Data),
+		dataDir:  resolveDataDir(configPath, file.Data),
 		debug:    file.Debug,
 	}, nil
 }
@@ -346,7 +365,7 @@ func configureLogging(debug bool) {
 // file, matching how `crypto.key_file` is resolved. An empty value means "use
 // the dictionaries embedded in the binary".
 func resolveDataDir(configPath, dataDir string) string {
-	if dataDir == "" || filepath.IsAbs(dataDir) {
+	if dataDir == "" || configPath == "" || filepath.IsAbs(dataDir) {
 		return dataDir
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openlibrecommunity/olcrtc/internal/app/session"
@@ -169,6 +170,56 @@ data: `+dir+`
 	}
 }
 
+func TestRunWithArgsYamlStdin(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "names"), []byte("A\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(names) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "surnames"), []byte("B\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(surnames) error = %v", err)
+	}
+
+	oldRunSession := runSession
+	oldStdin := stdinReader
+	t.Cleanup(func() {
+		runSession = oldRunSession
+		stdinReader = oldStdin
+	})
+
+	yamlBody := `
+mode: srv
+auth:
+  provider: jitsi
+room:
+  id: https://meet.systemli.org/test
+crypto:
+  key: "0000000000000000000000000000000000000000000000000000000000000001"
+net:
+  transport: datachannel
+  dns: 8.8.8.8:53
+data: ` + dir + `
+`
+
+	for _, flag := range []string{"-yaml-stdin", "-"} {
+		called := false
+		stdinReader = strings.NewReader(yamlBody)
+		runSession = func(_ context.Context, cfg session.Config) error {
+			called = true
+			if cfg.Mode != "srv" || cfg.Provider != "jitsi" {
+				t.Fatalf("session config = %+v", cfg)
+			}
+			return nil
+		}
+
+		if err := runWithArgs([]string{flag}); err != nil {
+			t.Fatalf("runWithArgs(%q) error = %v", flag, err)
+		}
+		if !called {
+			t.Fatalf("runWithArgs(%q) did not call session runner", flag)
+		}
+	}
+}
+
 func TestRunWithArgsAppliesTransportDefaults(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "names"), []byte("A\n"), 0o600); err != nil {
@@ -319,6 +370,10 @@ func TestResolveDataDir(t *testing.T) {
 
 	if got := resolveDataDir("/etc/olcrtc/server.yaml", ""); got != "" {
 		t.Fatalf("resolveDataDir(unset) = %q, want empty", got)
+	}
+
+	if got := resolveDataDir("", "data"); got != "data" {
+		t.Fatalf("resolveDataDir(stdin, rel) = %q, want data", got)
 	}
 }
 

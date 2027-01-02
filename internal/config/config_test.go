@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openlibrecommunity/olcrtc/internal/app/session"
@@ -404,5 +405,41 @@ func TestLoadInvalidUTF8(t *testing.T) {
 	_, err := Load(path)
 	if !errors.Is(err, ErrConfigInvalidUTF8) {
 		t.Fatalf("Load() error = %v, want invalid UTF-8 error", err)
+	}
+}
+
+func TestLoadReader(t *testing.T) {
+	body := `
+mode: cln
+auth:
+  provider: jitsi
+room:
+  id: https://meet.example/room
+crypto:
+  key: deadbeef
+net:
+  transport: datachannel
+`
+	f, err := LoadReader(strings.NewReader(body), "<stdin>")
+	if err != nil {
+		t.Fatalf("LoadReader(valid) error = %v", err)
+	}
+	if f.Mode != "cln" || f.Crypto.Key != "deadbeef" {
+		t.Fatalf("LoadReader(valid) = %+v", f)
+	}
+
+	if _, unknownErr := LoadReader(strings.NewReader("unknown_key: 1\n"), "<stdin>"); unknownErr == nil {
+		t.Fatal("LoadReader(unknown_key) error = nil")
+	}
+
+	_, err = LoadReader(strings.NewReader("mode: \xff"), "<stdin>")
+	if !errors.Is(err, ErrConfigInvalidUTF8) {
+		t.Fatalf("LoadReader(invalid UTF-8) error = %v, want %v", err, ErrConfigInvalidUTF8)
+	}
+
+	oversized := strings.Repeat("a", (1<<20)+1)
+	_, err = LoadReader(strings.NewReader(oversized), "<stdin>")
+	if !errors.Is(err, ErrConfigTooLarge) {
+		t.Fatalf("LoadReader(oversized) error = %v, want %v", err, ErrConfigTooLarge)
 	}
 }
